@@ -3694,7 +3694,11 @@ W.inbox = {
         const el = same && onDismiss ? target.querySelector('.ib-x') : target?.querySelector?.('.ib-i') || target;
         el?.focus?.({ preventScroll: true });
       },
-      // ADDED: the phone's own network, read by the panel's own WebView — so only in the phone app
+    };
+  },
+};
+
+// ADDED: the phone's own network, read by the panel's own WebView — so only in the phone app
 // (the browser panel on a PC has no window.Android and must not show the PC's link as the phone's)
 function phoneNetworkLine() {
   if (!window.Android) return '';
@@ -3773,9 +3777,6 @@ W.stat = {
         sub.replaceChildren(h('bdi', null, line || ' '));
         chart(canvas, [{ data: hist[m.hist || o.metric] || (m.hist ? [] : hist.cpu), color: c, max: Math.max(floor, m.max(s)) }]);
       },
-    };
-  },
-};
     };
   },
 };
