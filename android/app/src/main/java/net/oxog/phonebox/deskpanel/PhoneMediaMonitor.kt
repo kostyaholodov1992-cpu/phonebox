@@ -3,6 +3,7 @@ package net.oxog.phonebox.deskpanel
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.MediaMetadata
@@ -35,6 +36,11 @@ import java.util.concurrent.Executors
 object PhoneMediaMonitor {
     private val main = Handler(Looper.getMainLooper())
     private val encoder = Executors.newSingleThreadExecutor()
+
+    // ADDED: where the list of hidden player packages is kept (own prefs file, so BridgePrefs stays untouched)
+    private const val PREFS_NAME = "phonebox_media"
+    private const val HIDDEN_KEY = "phoneMediaHiddenPlayers"
+    // END ADDED
 
     /** One active session with what Android last told us about it (from the callbacks, so it is never asked again). */
     private class Held(val controller: MediaController) {
@@ -107,6 +113,29 @@ object PhoneMediaMonitor {
     fun art(id: Int): String = if (id != 0 && id == artId) artData.orEmpty() else ""
 
     private fun onMain(block: () -> Unit) { if (Looper.myLooper() == main.looper) block() else main.post(block) }
+
+    // ADDED: reading and saving the hidden-players setting
+    private fun hiddenPrefs(app: Context): SharedPreferences =
+        app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun hiddenCsv(app: Context): String = try {
+        hiddenPrefs(app).getString(HIDDEN_KEY, "").orEmpty()
+    } catch (_: Exception) { "" }
+
+    /** The saved list of hidden player packages, as the panel's settings page left it (a CSV of package names). */
+    fun hiddenPlayersCsv(app: Context): String = hiddenCsv(app)
+
+    /** Saves the CSV of hidden player packages (sanitized like the player order) and refreshes the Now playing. */
+    fun setHiddenPlayers(app: Context, csv: String): Boolean {
+        val ctx = app.applicationContext
+        val pkgs = PhoneMediaModel.hiddenPlayers(csv, ctx.packageName).filter { PhoneAppRules.isPackageName(it) }
+        return try {
+            hiddenPrefs(ctx).edit().putString(HIDDEN_KEY, pkgs.joinToString(",")).apply()
+            onMain { refresh() }
+            true
+        } catch (_: Exception) { false }
+    }
+    // END ADDED
 
     /** Starts or stops to match the phone's switch and whether Android has bound the notification listener. Safe to call often. */
     fun sync(app: Context) {
@@ -213,7 +242,11 @@ object PhoneMediaMonitor {
         checkReturnWatch(app)
         if (onChange == null) return // the panel is not on screen: nothing is worked out (it catches up when it comes back)
         val pinned = BridgePrefs.phoneMediaPlayer(app)
-        val facts = held.map { h ->
+        // ADDED: a hidden player's session is never eligible to be shown, except the pinned one (its song must not vanish)
+        val hidden = PhoneMediaModel.hiddenPlayers(hiddenCsv(app), app.packageName)
+        val visible = if (hidden.isEmpty()) held
+        else held.filter { h -> h.controller.packageName !in hidden || h.controller.packageName == pinned }
+        val facts = visible.map { h ->
             val state = h.state?.state ?: 0
             SessionFacts(
                 h.controller.packageName,
@@ -224,7 +257,7 @@ object PhoneMediaMonitor {
             )
         }
         val at = PhoneMediaModel.pick(app.packageName, facts, pinned)
-        val picked = if (at < 0) null else held[at]
+        val picked = if (at < 0) null else visible[at]
         chosen = picked?.controller
         // kept before the check below: a new active track arrives with a playback state that may say nothing new otherwise
         queueReading = picked?.let { QueueReading(it.controller, it.queue, it.queueTitle,
@@ -426,7 +459,13 @@ object PhoneMediaMonitor {
                 pinned = isPinned,
             )
         }
-        return PhoneMediaModel.playersJson(players)
+        // ADDED: hidden players are dropped from the bar, except the pinned one (it must stay controllable)
+        val visible = PhoneMediaModel.visiblePlayers(
+            players, { it.pkg },
+            PhoneMediaModel.hiddenPlayers(hiddenCsv(ctx), ctx.packageName),
+            pinned,
+        )
+        return PhoneMediaModel.playersJson(visible)
     }
 
     /** Launcher icon for one discovered media player package as a PNG data URL, or "". */
