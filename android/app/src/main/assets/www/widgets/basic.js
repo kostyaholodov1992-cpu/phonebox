@@ -3768,10 +3768,12 @@ W.stat = {
             g?.clock != null ? `${Math.round(g.clock)} MHz` : null].filter(Boolean);
           sub2.replaceChildren(h('bdi', null, more.join(' · ') || ' '));
         }
-        // ADDED: the phone's own network joins the tile's line, next to the computer's figures (only network tiles, only in the app)
+        // ADDED: temporary debug line — remove after the check
         if (m.rate) {
-          const phone = phoneNetworkLine();
-          if (phone) line = [line, phone].filter(Boolean).join(' · ');
+          const c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+          const a = window.Android;
+          const bridge = a ? Object.getOwnPropertyNames(a).slice(0, 8).join(',') : 'no';
+          line = [line, 'A:' + (a ? 'y' : 'n'), 'C:' + (c ? 'y' : 'n'), 'T:' + (c ? (c.type ?? '?') : '-'), bridge].join(' · ');
         }
         // END ADDED
         sub.replaceChildren(h('bdi', null, line || ' '));
