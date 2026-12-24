@@ -17,7 +17,8 @@ import android.widget.TextView
 /**
  * The discovered phone media players, on the Phone music / Phone bridge screen, with up/down controls and a reset action
  * so the owner can choose the order of the player icons shown in the Now playing widget (shared with the panel's hold-and-drag
- * reorder gesture through [BridgePrefs.phoneMediaPlayerOrder]).
+ * reorder gesture through [BridgePrefs.phoneMediaPlayerOrder]). Each player can also be hidden from the widget's player bar
+ * and from the Now playing picker (kept by [PhoneMediaMonitor] in its own prefs).
  */
 class BridgePlayersCard(private val activity: Activity, private val theme: BridgeTheme) {
     private data class Item(val pkg: String, val label: String, val icon: Drawable?)
@@ -52,6 +53,10 @@ class BridgePlayersCard(private val activity: Activity, private val theme: Bridg
     }
 
     private val items = ArrayList<Item>()
+    // ADDED: the packages currently hidden from the player bar, as loaded from PhoneMediaMonitor
+    private val hiddenPkgs = HashSet<String>()
+    private var anyHidden = false
+    // END ADDED
     private var loadSeq = 0
 
     init {
@@ -85,13 +90,19 @@ class BridgePlayersCard(private val activity: Activity, private val theme: Bridg
                 val icon = try { small(pm.getApplicationIcon(pkg)) } catch (_: Exception) { null }
                 Item(pkg, label, icon)
             }
+            // ADDED: the saved hidden list read once with the rest, so the toggles show the stored state
+            val hidden = PhoneMediaModel.hiddenPlayers(PhoneMediaMonitor.hiddenPlayersCsv(activity), activity.packageName)
             val hasCustom = BridgePrefs.phoneMediaPlayerOrder(activity).isNotEmpty()
             activity.runOnUiThread {
                 if (activity.isDestroyed || seq != loadSeq) return@runOnUiThread
                 items.clear()
                 items.addAll(discovered)
+                hiddenPkgs.clear()
+                hiddenPkgs.addAll(hidden)
+                anyHidden = hiddenPkgs.isNotEmpty()
                 render(hasCustom)
             }
+            // END ADDED
         }.start()
     }
 
@@ -105,6 +116,17 @@ class BridgePlayersCard(private val activity: Activity, private val theme: Bridg
         PhoneMediaMonitor.setPlayerOrder(activity, items.map { it.pkg })
         render(hasCustomOrder = true)
     }
+
+    // ADDED: hides or unhides one player and saves the new list
+    private fun toggleHidden(pkg: String) {
+        if (pkg in hiddenPkgs) hiddenPkgs.remove(pkg) else hiddenPkgs.add(pkg)
+        anyHidden = hiddenPkgs.isNotEmpty()
+        // Invalidate any in-flight onResume load so a stale snapshot cannot overwrite this change.
+        ++loadSeq
+        PhoneMediaMonitor.setHiddenPlayers(activity, hiddenPkgs.joinToString(","))
+        render(hasCustomOrder = true)
+    }
+    // END ADDED
 
     private fun render(hasCustomOrder: Boolean) {
         list.removeAllViews()
@@ -130,6 +152,12 @@ class BridgePlayersCard(private val activity: Activity, private val theme: Bridg
             setTextColor(theme.text)
             setPaddingRelative(theme.dp(14), 0, theme.dp(8), 0)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // ADDED: show/hide toggle for this player in the Now playing bar
+        val hidden = item.pkg in hiddenPkgs
+        addView(eyeButton(hidden) {
+            toggleHidden(item.pkg)
+        }, LinearLayout.LayoutParams(theme.dp(44), theme.dp(44)).apply { marginEnd = if (canReorder) theme.dp(6) else 0 })
+        // END ADDED
         if (canReorder) {
             addView(arrowButton("▲", activity.getString(R.string.bridge_players_up, item.label), index > 0) {
                 move(index, -1)
@@ -138,7 +166,24 @@ class BridgePlayersCard(private val activity: Activity, private val theme: Bridg
                 move(index, 1)
             }, LinearLayout.LayoutParams(theme.dp(44), theme.dp(44)))
         }
+        // A hidden player is dimmed as a whole row, so the state is visible at a glance.
+        alpha = if (hidden) 0.4f else 1f
     }
+
+    // ADDED: the eye-shaped toggle, styled like the arrows
+    private fun eyeButton(hidden: Boolean, onClick: () -> Unit): Button = Button(activity).apply {
+        text = if (hidden) "🚫" else "👁"
+        contentDescription = if (hidden) "Show ${'$'}player in the Now playing bar" else "Hide ${'$'}player from the Now playing bar"
+        textSize = 14f
+        setTextColor(theme.text)
+        background = theme.pressable(theme.roundRect(theme.page, 10, theme.cardStroke))
+        setPadding(0, 0, 0, 0)
+        minWidth = 0
+        minHeight = 0
+        alpha = if (hidden) 0.3f else 1f
+        setOnClickListener { onClick() }
+    }
+    // END ADDED
 
     private fun arrowButton(symbol: String, description: String, enabled: Boolean, onClick: () -> Unit): Button = Button(activity).apply {
         text = symbol
