@@ -88,6 +88,25 @@ object PhoneMediaModel {
             .distinct()
             .take(MAX_PLAYER_ORDER)
 
+    // ADDED: hidden-player support, same shape as parsePlayerOrder so the setting is stored the same way
+    private val PKG_REGEX = Regex("[a-zA-Z0-9._]+")
+
+    /** Parses the CSV of hidden player packages saved from the panel's settings, sanitized like [parsePlayerOrder]. */
+    fun hiddenPlayers(csv: String?, ownPkg: String): Set<String> =
+        csv.orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filterTo(HashSet()) { it.isNotEmpty() && it != ownPkg && it.matches(PKG_REGEX) }
+
+    /**
+     * Keeps only the players the user has not hidden. A hidden player that is currently pinned stays visible, so the
+     * pinned Now playing never loses its source because of a settings change.
+     */
+    fun <T> visiblePlayers(players: List<T>, pkg: (T) -> String, hidden: Set<String>, pinned: String): List<T> =
+        if (hidden.isEmpty()) players
+        else players.filter { val p = pkg(it); p !in hidden || p == pinned }
+    // END ADDED
+
     /**
      * Orders discovered phone media players: explicitly prioritized packages come first in their given order, followed
      * by music/audio players alphabetically by label, with general video apps (such as YouTube) grouped after music apps.
