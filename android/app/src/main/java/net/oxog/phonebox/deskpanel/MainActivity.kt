@@ -1903,6 +1903,36 @@ class MainActivity : Activity(), SensorEventListener {
                 .toString()
         }
 
+        /** The phone's own network as {"type":"wifi|cellular|ethernet","down":bps,"rssi":..,"bars":..,"operator":".."} or "null". */
+        @JavascriptInterface
+        fun phoneNetwork(key: String): String {
+            if (!ok(key)) return "null"
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return "null"
+            val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } ?: return "null"
+            val type = when {
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "none"
+            }
+            if (type == "none") return JSONObject().put("type", type).toString()
+            val json = JSONObject().put("type", type)
+            val down = caps.linkDownstreamBandwidthKbps * 1000L // bits/s
+            if (down > 0) json.put("down", down)
+            if (type == "wifi") {
+                val rssi = try {
+                    (applicationContext.getSystemService(WIFI_SERVICE) as? android.net.wifi.WifiManager)?.connectionInfo?.rssi ?: 0
+                } catch (_: Exception) { 0 }
+                if (rssi != 0) json.put("rssi", rssi).put("bars", android.net.wifi.WifiManager.calculateSignalLevel(rssi, 4))
+            } else if (type == "cellular") {
+                val op = try {
+                    (getSystemService(TELEPHONY_SERVICE) as? android.telephony.TelephonyManager)?.networkOperatorName ?: ""
+                } catch (_: Exception) { "" }
+                if (op.isNotEmpty()) json.put("operator", op)
+            }
+            return json.toString()
+        }
+
         /**
          * Whether this app can end a panel that a plugin has frozen: the panel runs plugins only if so. Android 10 or later is
          * not enough: on a low-memory device WebView may run in a single process, where the system reports a hung renderer with
