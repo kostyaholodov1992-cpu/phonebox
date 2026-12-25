@@ -1639,6 +1639,10 @@ class MainActivity : Activity(), SensorEventListener {
         /** The phone's-music calls do nothing while its switch is off, keyed or not. */
         private fun phoneMediaOn() = BridgePrefs.phoneMediaEnabled(applicationContext)
 
+        // The phone's own CPU load: two samples of /proc/stat, whose difference turns total jiffies into a percentage.
+        private var lastCpuSample: LongArray? = null
+        private var lastCpuTime = 0L
+
         // moveto: a spot of the Camera widget's picture of the computer's screen (dx, dy from 0 to 1 across display delta)
         private val validTrackpadTypes = setOf("move", "moveto", "click", "rightClick", "mousedown", "mouseup", "scroll", "hscroll", "fingerscroll") +
             // multi-finger gestures: three or four fingers swiping, four or five spreading or pinching (the agent follows the Mac's settings)
@@ -1932,37 +1936,71 @@ class MainActivity : Activity(), SensorEventListener {
             }
             return json.toString()
         }
-        // The phone's own CPU load: two samples of /proc/stat, whose difference turns total jiffies into a percentage.
-        private var lastCpuSample: LongArray? = null
-        private var lastCpuTime = 0L
 
-        /** The phone's own CPU load as {"usage":pct,"cores":n}; usage is -1 until the second call (a second sample of
-         *  /proc/stat is needed for the delta), so the tile shows its first real reading about a second after start. */
+        /** The phone's own CPU load as {"usage":pct,"cores":n,"src":...}; usage is -1 until the second call. /proc/stat
+ *  is closed to apps by SELinux on many Androids, so when it cannot be read the 1-minute load average from
+ *  /proc/loadavg over the cores is used instead, and, if even that is closed, this app's own CPU time. */
         @JavascriptInterface
         fun phoneCpu(key: String): String {
             if (!ok(key)) return "{}"
-            return try {
+            val cores = Runtime.getRuntime().availableProcessors()
+            val now = android.os.SystemClock.elapsedRealtime()
+            // the honest measure: the total CPU time from /proc/stat, where the system lets an app read it
+            try {
                 val parts = java.io.File("/proc/stat").bufferedReader().use { it.readLine() }
                     .split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
-                if (parts.size < 5) return "{}"
-                val total = parts.sum()
-                val idle = parts[3] + (parts.getOrNull(4) ?: 0L)
-                val now = SystemClock.elapsedRealtime()
-                val prev = lastCpuSample
-                var usage = -1.0
-                if (prev != null && now - lastCpuTime > 200) {
-                    val dt = total - prev[0]
-                    val di = idle - prev[1]
-                    if (dt > 0) usage = (1.0 - di.toDouble() / dt) * 100.0
+                if (parts.size >= 5) {
+                    val total = parts.sum()
+                    val idle = parts[3] + (parts.getOrNull(4) ?: 0L)
+                    val prev = lastCpuSample
+                    var usage = -1.0
+                    if (prev != null && now - lastCpuTime > 200) {
+                        val dt = total - prev[0]
+                        val di = idle - prev[1]
+                        if (dt > 0) usage = (1.0 - di.toDouble() / dt) * 100.0
+                    }
+                    lastCpuSample = longArrayOf(total, idle)
+                    lastCpuTime = now
+                    if (usage >= 0) return String.format(java.util.Locale.US,
+                        "{\"usage\":%.0f,\"cores\":%d,\"src\":\"stat\"}", usage, cores)
+                    return "{\"usage\":-1,\"cores\":$cores,\"src\":\"stat\"}"
                 }
-                lastCpuSample = longArrayOf(total, idle)
-                lastCpuTime = now
-                val cores = Runtime.getRuntime().availableProcessors()
-                if (usage >= 0) String.format(Locale.US, "{\"usage\":%.0f,\"cores\":%d}", usage, cores)
-                else "{\"usage\":-1,\"cores\":$cores}"
-            } catch (e: Exception) { "{}" }
+            } catch (_: Exception) {}
+            // /proc/stat is closed (SELinux on many Androids): the 1-minute load average spread over the cores
+            try {
+                val load = java.io.File("/proc/loadavg").bufferedReader().use { it.readLine() }
+                    .split(" ").firstOrNull()?.toFloatOrNull() ?: -1f
+                if (load >= 0) {
+                    val usage = (load / cores * 100.0).coerceIn(0.0, 100.0)
+                    return String.format(java.util.Locale.US,
+                        "{\"usage\":%.0f,\"cores\":%d,\"src\":\"loadavg\"}", usage, cores)
+                }
+            } catch (_: Exception) {}
+            // even loadavg is closed: this app's own CPU time between the calls, still a live number
+            try {
+                val st = java.io.File("/proc/self/stat").bufferedReader().use { it.readLine() }
+                val f = st.substringAfter(") ").split(" ")
+                if (f.size >= 13) {
+                    val busy = (f[11].toLongOrNull() ?: 0L) + (f[12].toLongOrNull() ?: 0L) // utime + stime
+                    val prev = lastCpuSample
+                    if (prev != null && now - lastCpuTime > 200) {
+                        val dt = now - lastCpuTime
+                        val db = busy - prev[1]
+                        if (dt > 0) {
+                            lastCpuSample = longArrayOf(now, busy)
+                            lastCpuTime = now
+                            val usage = (db * 1000.0 / dt).coerceIn(0.0, 100.0)
+                            return String.format(java.util.Locale.US,
+                                "{\"usage\":%.0f,\"cores\":%d,\"src\":\"self\"}", usage, cores)
+                        }
+                    }
+                    lastCpuSample = longArrayOf(now, busy)
+                    lastCpuTime = now
+                    return "{\"usage\":-1,\"cores\":$cores,\"src\":\"self\"}"
+                }
+            } catch (_: Exception) {}
+            return "{}"
         }
-
 
         /**
          * Whether this app can end a panel that a plugin has frozen: the panel runs plugins only if so. Android 10 or later is
