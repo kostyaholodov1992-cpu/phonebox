@@ -1639,10 +1639,6 @@ class MainActivity : Activity(), SensorEventListener {
         /** The phone's-music calls do nothing while its switch is off, keyed or not. */
         private fun phoneMediaOn() = BridgePrefs.phoneMediaEnabled(applicationContext)
 
-        // The phone's own CPU load: two samples of /proc/stat, whose difference turns total jiffies into a percentage.
-        private var lastCpuSample: LongArray? = null
-        private var lastCpuTime = 0L
-
         // moveto: a spot of the Camera widget's picture of the computer's screen (dx, dy from 0 to 1 across display delta)
         private val validTrackpadTypes = setOf("move", "moveto", "click", "rightClick", "mousedown", "mouseup", "scroll", "hscroll", "fingerscroll") +
             // multi-finger gestures: three or four fingers swiping, four or five spreading or pinching (the agent follows the Mac's settings)
@@ -1936,6 +1932,9 @@ class MainActivity : Activity(), SensorEventListener {
             }
             return json.toString()
         }
+        // The phone's own CPU load: two samples of /proc/stat, whose difference turns total jiffies into a percentage.
+        private var lastCpuSample: LongArray? = null
+        private var lastCpuTime = 0L
 
         /** The phone's own CPU load as {"usage":pct,"cores":n}; usage is -1 until the second call (a second sample of
          *  /proc/stat is needed for the delta), so the tile shows its first real reading about a second after start. */
@@ -1948,7 +1947,7 @@ class MainActivity : Activity(), SensorEventListener {
                 if (parts.size < 5) return "{}"
                 val total = parts.sum()
                 val idle = parts[3] + (parts.getOrNull(4) ?: 0L)
-                val now = android.os.SystemClock.elapsedRealtime()
+                val now = SystemClock.elapsedRealtime()
                 val prev = lastCpuSample
                 var usage = -1.0
                 if (prev != null && now - lastCpuTime > 200) {
@@ -1959,10 +1958,11 @@ class MainActivity : Activity(), SensorEventListener {
                 lastCpuSample = longArrayOf(total, idle)
                 lastCpuTime = now
                 val cores = Runtime.getRuntime().availableProcessors()
-                if (usage >= 0) String.format(java.util.Locale.US, "{\"usage\":%.0f,\"cores\":%d}", usage, cores)
+                if (usage >= 0) String.format(Locale.US, "{\"usage\":%.0f,\"cores\":%d}", usage, cores)
                 else "{\"usage\":-1,\"cores\":$cores}"
-            } catch (_: Exception) { "{}" }
+            } catch (e: Exception) { "{}" }
         }
+
 
         /**
          * Whether this app can end a panel that a plugin has frozen: the panel runs plugins only if so. Android 10 or later is
