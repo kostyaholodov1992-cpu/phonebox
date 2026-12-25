@@ -965,6 +965,28 @@ function phoneNetworkLine() {
 }
 // END ADDED
 
+// ADDED: the phone's own CPU load through the native bridge, same idea as the network above: two samples of
+// /proc/stat, whose difference is the load over the interval. Only in the phone app (no window.Android elsewhere).
+let pcpuCache = { at: 0, usage: null, cores: 0 };
+function phoneCpuInfo() {
+  const now = Date.now();
+  if (now - pcpuCache.at < 1500) return pcpuCache;
+  pcpuCache.at = now;
+  if (!window.Android) { pcpuCache.dbg = 'моста нет'; return pcpuCache; }
+  if (window.__phoneboxKey == null) { pcpuCache.dbg = 'нет ключа'; return pcpuCache; }
+  let raw = '';
+  try { raw = Android.phoneCpu(window.__phoneboxKey) || ''; } catch (e) { pcpuCache.dbg = 'ошибка вызова'; return pcpuCache; }
+  if (!raw || raw === 'null') { pcpuCache.dbg = 'пустой ответ'; return pcpuCache; }
+  try {
+    const n = JSON.parse(raw);
+    if (n && n.usage >= 0) { pcpuCache.usage = Math.round(n.usage); pcpuCache.cores = n.cores || 0; pcpuCache.dbg = String(n.src || ''); }
+    else if (n) { pcpuCache.dbg = 'ждёт 2-й замер (' + (n.src || '?') + ')'; }
+    else { pcpuCache.dbg = 'не JSON: ' + String(raw).slice(0, 30); }
+  } catch (_) { pcpuCache.dbg = 'не JSON: ' + String(raw).slice(0, 30); }
+  return pcpuCache;
+}
+// END ADDED
+
 W.stat = {
   needs: ['state', 'tick'],
   create(box, { o }) {
@@ -978,6 +1000,7 @@ W.stat = {
     const lbl = h('div', 't-label', metricLabel(m));
     const val = h('b', null, '—'), unit = h('small'), sub = h('div', 't-sub', ' ');
     box.append(canvas, lbl, h('div', 't-val', val, unit), sub);
+    let phHist = []; // the phone's own CPU load while no PC is connected (see the !s branch in update)
     // "Show the model and more sensors": a CPU or GPU tile carries the model in the label, so the line below can hold
     // the sensors; the GPU tile has a second line for memory and clock. Off, the tile is the plain one. The metric is
     // the one the tile shows: CPU too when none is set, as in METRICS' fallback above.
@@ -993,7 +1016,7 @@ W.stat = {
       update() {
         const s = D.state;
         if (!s) {
-          // no PC connected: the tile can still show the phone's own network
+          // no PC connected: the network tile can still show the phone's own network, the CPU tile the phone's own load
           if (m.rate) {
             const line = phoneNetworkLine();
             if (line) {
@@ -1001,6 +1024,21 @@ W.stat = {
               val.textContent = '\u2014';
               unit.textContent = '';
               sub.replaceChildren(h('bdi', null, line));
+            }
+          } else if (o.metric === 'cpu' || m === METRICS.cpu) {
+            const info = phoneCpuInfo();
+            lbl.textContent = tp(m.label);
+            if (info.usage != null) {
+              val.textContent = String(info.usage);
+              unit.textContent = '%';
+              sub.replaceChildren(h('bdi', null, '\ud83d\udcf1' + (info.dbg ? ' · ' + info.dbg : '')));
+              phHist.push(info.usage);
+              if (phHist.length > 60) phHist.shift();
+              chart(canvas, [{ data: phHist, color: c, max: 100 }]);
+            } else {
+              val.textContent = '\u2014';
+              unit.textContent = '';
+              sub.replaceChildren(h('bdi', null, info.dbg || 'мост молчит'));
             }
           }
           return;
