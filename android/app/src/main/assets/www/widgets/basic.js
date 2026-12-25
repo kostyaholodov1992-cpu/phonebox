@@ -936,8 +936,37 @@ function metricLabel(m, key = 'label') {
   return tp(m[key]) + (m.suffix || '');
 }
 
+// ADDED: the phone's own network through the native bridge (works with no PC connected)
+let pnCache = { at: 0, line: '' };
+// a local formatter: fmtRate lives in main.js and is not exported here
+function pnRate(bps) {
+  const u = [['Gb/s', 1e9], ['Mb/s', 1e6], ['kb/s', 1e3]];
+  for (const [name, f] of u) if (bps >= f) { const v = bps / f; return [(v >= 100 ? Math.round(v) : v.toFixed(1)), name]; }
+  return [String(Math.round(bps)), 'b/s'];
+}
+function phoneNetworkLine() {
+  const now = Date.now();
+  if (now - pnCache.at < 5000) return pnCache.line;
+  pnCache.at = now;
+  pnCache.line = (() => {
+    if (!window.Android || window.__phoneboxKey == null) return '';
+    let raw = '';
+    try { raw = Android.phoneNetwork(window.__phoneboxKey) || ''; } catch (_) { return ''; }
+    if (!raw || raw === 'null') return '';
+    let n = null;
+    try { n = JSON.parse(raw); } catch (_) { return ''; }
+    if (!n || n.type === 'none') return '';
+    const name = n.type === 'wifi' ? 'Wi-Fi' : n.type === 'ethernet' ? 'Ethernet' : (n.operator || 'Mobile');
+    const bars = n.bars != null ? '\u25cf'.repeat(n.bars) + '\u25cb'.repeat(4 - n.bars) : '';
+    const [r, unit] = n.down != null ? pnRate(n.down) : [null, ''];
+    return '\ud83d\udcf1 ' + name + (bars ? ' \u00b7 ' + bars : '') + (r != null ? ' \u00b7 \u2193 ' + r + ' ' + unit : '');
+  })();
+  return pnCache.line;
+}
+// END ADDED
+
 W.stat = {
-  needs: ['state'],
+  needs: ['state', 'tick'],
   create(box, { o }) {
     const m = metricOf(o.metric, o) || METRICS.cpu;
     const floor = m.rate ? networkScaleFloor(o.netMinKBps) : 0;
@@ -963,7 +992,19 @@ W.stat = {
       theme() { c = color(m.color); box.style.setProperty('--c', c); },
       update() {
         const s = D.state;
-        if (!s) return;
+        if (!s) {
+          // no PC connected: the tile can still show the phone's own network
+          if (m.rate) {
+            const line = phoneNetworkLine();
+            if (line) {
+              lbl.textContent = tp(m.label);
+              val.textContent = '\u2014';
+              unit.textContent = '';
+              sub.replaceChildren(h('bdi', null, line));
+            }
+          }
+          return;
+        }
         const load = m.pct?.(s);
         const [v, u] = ram ? [load == null ? '—' : String(Math.round(load)), tp('%')] : metricText(m, s);
         val.textContent = v;
@@ -987,6 +1028,7 @@ W.stat = {
             g?.clock != null ? `${Math.round(g.clock)} MHz` : null].filter(Boolean);
           sub2.replaceChildren(h('bdi', null, more.join(' · ') || ' '));
         }
+        if (m.rate) line = phoneNetworkLine() || line;
         sub.replaceChildren(h('bdi', null, line || ' '));
         chart(canvas, [{ data: hist[m.hist || o.metric] || (m.hist ? [] : hist.cpu), color: c, max: Math.max(floor, m.max(s)) }]);
       },
@@ -3693,91 +3735,6 @@ W.inbox = {
         const target = same || list.children[Math.min(at, list.children.length - 1)];
         const el = same && onDismiss ? target.querySelector('.ib-x') : target?.querySelector?.('.ib-i') || target;
         el?.focus?.({ preventScroll: true });
-      },
-    };
-  },
-};
-
-// ADDED: the phone's own network, read by the panel's own WebView — so only in the phone app
-// (the browser panel on a PC has no window.Android and must not show the PC's link as the phone's)
-function phoneNetworkLine() {
-  if (!window.Android) return '';
-  const c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
-  if (!c) return '';
-  const names = { 'slow-2g': '2G', '2g': '2G', '3g': '3G', '4g': '4G', '5g': '5G' };
-  let name = '';
-  if (c.type === 'wifi') name = 'Wi-Fi';
-  else if (c.type === 'cellular') name = names[c.effectiveType] || 'Mobile';
-  else if (c.type === 'ethernet') name = 'Ethernet';
-  else if (c.type === 'none') return '📱 —';
-  if (!name) return '';
-  const bits = c.downlink != null ? c.downlink * 1e6 : null; // Mbps -> bits/s, fmtRate counts bytes/s
-  const [n, unit] = bits != null ? fmtRate(bits / 8) : [null, ''];
-  return '📱 ' + name + (n != null ? ' · ↓ ' + n + ' ' + unit : '');
-}
-// END ADDED
-
-W.stat = {
-  needs: ['state'],
-  create(box, { o }) {
-    const m = metricOf(o.metric, o) || METRICS.cpu;
-    const floor = m.rate ? networkScaleFloor(o.netMinKBps) : 0;
-    const ram = o.metric === 'ram';
-    if (ram) box.classList.add('stat-ram');
-    let c = color(m.color);
-    box.style.setProperty('--c', c);
-    const canvas = h('canvas');
-    const lbl = h('div', 't-label', metricLabel(m));
-    const val = h('b', null, '—'), unit = h('small'), sub = h('div', 't-sub', ' ');
-    box.append(canvas, lbl, h('div', 't-val', val, unit), sub);
-    // "Show the model and more sensors": a CPU or GPU tile carries the model in the label, so the line below can hold
-    // the sensors; the GPU tile has a second line for memory and clock. Off, the tile is the plain one. The metric is
-    // the one the tile shows: CPU too when none is set, as in METRICS' fallback above.
-    const shown = METRICS[o.metric] ? o.metric : 'cpu';
-    const cpuTile = o.details === true && shown === 'cpu', gpuTile = o.details === true && shown === 'gpu';
-    if (cpuTile || gpuTile) box.classList.add('stat-named');
-    const sub2 = gpuTile ? h('div', 't-sub t-sub2', ' ') : null;
-    if (sub2) box.append(sub2);
-    if (o.metric === 'cpu') bindCpuDetails(box);
-    else if (ram) bindProcessLink(box, 'mem');
-    return {
-      theme() { c = color(m.color); box.style.setProperty('--c', c); },
-      update() {
-        const s = D.state;
-        if (!s) return;
-        const load = m.pct?.(s);
-        const [v, u] = ram ? [load == null ? '—' : String(Math.round(load)), tp('%')] : metricText(m, s);
-        val.textContent = v;
-        unit.textContent = u;
-        if (o.metric === 'swap') lbl.textContent = load == null ? tp(m.label) : `${tp(m.label)} (${Math.round(load)}%)`;
-        else if (o.metric === 'disk') { const name = m.title(s); lbl.textContent = name ? `${tp(m.label)} · ${name}` : tp(m.label); }
-        let line = m.sub?.(s);
-        if (cpuTile) {
-          const name = cpuModel(s.pc?.cpuName);
-          lbl.textContent = name ? `${tp(m.label)} · ${name}` : tp(m.label);
-          line = cpuSensors(s.pc); // without sensors the line stays empty: the name is in the label already
-        } else if (gpuTile) {
-          const g = s.pc?.gpu;
-          const name = g?.name ? shortGpu(g.name).replace(/^GeForce\s+/i, '') : '';
-          lbl.textContent = name ? `${tp(m.label)} · ${name}` : tp(m.label);
-          const sensors = [g?.temp != null ? degText(g.temp) : null, gpuPower(g), gpuFan(g)].filter(Boolean);
-          if (g && sensors.length) line = sensors.join(' · ');
-          // without any sensor the first line keeps METRICS' fallback, which already names the memory (Apple GPUs)
-          const mem = sensors.length ? gpuMem(g) : null;
-          const more = [mem ? `${r1(mem.used)}/${Math.round(mem.total)} ${tp('GB')}` : null,
-            g?.clock != null ? `${Math.round(g.clock)} MHz` : null].filter(Boolean);
-          sub2.replaceChildren(h('bdi', null, more.join(' · ') || ' '));
-        }
-        // ADDED: temporary debug line — remove after the check
-        if (m.rate) {
-          const c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
-          const a = window.Android;
-          const bridge = a ? Object.getOwnPropertyNames(a).slice(0, 8).join(',') : 'no';
-          line = [line, 'A:' + (a ? 'y' : 'n'), 'C:' + (c ? 'y' : 'n'), 'T:' + (c ? (c.type ?? '?') : '-'), bridge].join(' · ');
-        }
-        // END ADDED
-        sub.replaceChildren(h('bdi', null, line || ' '));
-        chart(canvas, [{ data: hist[m.hist || o.metric] || (m.hist ? [] : hist.cpu), color: c, max: Math.max(floor, m.max(s)) }]);
       },
     };
   },
